@@ -693,7 +693,7 @@ function detectInitialLocale() {
 }
 __name(detectInitialLocale, "detectInitialLocale");
 var zh = {
-  appTitle: "\u98DE\u4E66\u8FDE\u63A5\u5668",
+  appTitle: "\u98DE\u4E66\u667A\u80FD\u4F53\u6865\u63A5",
   appSubtitle: "Feishu / Lark \u2192 Orca Agent",
   loadingPanel: "\u6B63\u5728\u52A0\u8F7D\u673A\u5668\u4EBA\u914D\u7F6E\u2026",
   addBot: "\u6DFB\u52A0\u673A\u5668\u4EBA",
@@ -1025,7 +1025,7 @@ var zh = {
   surfacesOpenQr: "\u626B\u7801\u63A5\u5165\u673A\u5668\u4EBA"
 };
 var en2 = {
-  appTitle: "Feishu Connector",
+  appTitle: "Feishu Agent Bridge",
   appSubtitle: "Feishu / Lark \u2192 Orca Agent",
   loadingPanel: "Loading bot settings\u2026",
   addBot: "Add Bot",
