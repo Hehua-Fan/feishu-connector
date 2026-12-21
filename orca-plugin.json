@@ -1,0 +1,112 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "feishu-connector",
+  "name": "Feishu Connector",
+  "version": "0.8.8",
+  "description": "在飞书 / Lark 里直接遥控本机与远程 SSH 的 Coding Agent！无需公网服务器，扫码一键创建机器人，支持流式卡片回复、安全确认、话题隔离与可插拔扩展。入口：主标签栏「+」→ Feishu Connector，或右上角机器人图标。",
+  "icon": "assets/icon.png",
+  "author": {
+    "name": "Hehua-Fan"
+  },
+  "cover": {
+    "path": "assets/cover.webp",
+    "alt": "Feishu Connector：飞书发任务，Orca 工作区执行，飞书流式卡片回复"
+  },
+  "screenshots": [
+    {
+      "path": "assets/screenshots/1-overview-light.png",
+      "alt": "飞书机器人总览与实时状态面板（浅色主题）",
+      "caption": "机器人运行状态、今日统计与最近任务"
+    },
+    {
+      "path": "assets/screenshots/2-overview-dark.png",
+      "alt": "飞书机器人总览与实时状态面板（深色主题）",
+      "caption": "无缝融入 Orca 深色工作区"
+    },
+    {
+      "path": "assets/screenshots/3-rules.png",
+      "alt": "System Prompt 与上下文目录配置",
+      "caption": "自定义角色提示词与项目规范文档"
+    },
+    {
+      "path": "assets/screenshots/4-agent.png",
+      "alt": "执行工作区、Agent 与安全模式配置",
+      "caption": "支持本地 / SSH 环境、安全确认与白名单"
+    },
+    {
+      "path": "assets/screenshots/5-plugins.png",
+      "alt": "可插拔扩展中心与斜杠命令配置",
+      "caption": "全链路钩子插件与外部 .mjs 一键导入"
+    },
+    {
+      "path": "assets/screenshots/6-sessions.png",
+      "alt": "私聊、群聊与话题会话管理",
+      "caption": "独立上下文隔离与 Orca Chat 双向绑定"
+    }
+  ],
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "pluginApi": 1,
+  "main": "dist/worker.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "feishu-bridge",
+        "title": "Feishu Connector",
+        "icon": "bot",
+        "entry": "dist/panel.html",
+        "ui": "html"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "feishu-bridge-tab",
+        "title": "Feishu Connector",
+        "icon": "assets/icon.png",
+        "extensions": [".feishu-bridge"],
+        "entry": "dist/editor.html",
+        "priority": "default"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "open-feishu-bridge",
+        "title": "Feishu Connector",
+        "extension": ".feishu-bridge",
+        "icon": "assets/icon.png"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "feishu-status",
+        "text": "Feishu: idle",
+        "icon": "bot",
+        "tone": "neutral",
+        "tooltip": "Feishu Connector status",
+        "command": "feishu.status"
+      }
+    ],
+    "commands": [
+      {
+        "id": "feishu.status",
+        "title": "Feishu Connector: Show Connection Status"
+      },
+      {
+        "id": "feishu.reconnectAll",
+        "title": "Feishu Connector: Reconnect All Active Bots"
+      }
+    ],
+    "events": [{ "on": "agent.status.changed" }]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "secrets:own" },
+    { "kind": "notifications:show" },
+    { "kind": "workspace:read" },
+    { "kind": "agent:read" }
+  ]
+}
