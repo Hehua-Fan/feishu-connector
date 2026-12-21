@@ -65,7 +65,7 @@ async function build() {
   await Promise.all([
     writeFile(path.join(distDir, 'panel.html'), frameHtml, 'utf8'),
     writeFile(path.join(distDir, 'editor.html'), frameHtml, 'utf8'),
-    copyFile(path.join(rootDir, 'assets/icon.png'), path.join(distDir, 'icon.png'))
+    copyFile(path.join(rootDir, 'assets/icon-hehua.png'), path.join(distDir, 'icon.png'))
   ])
 
   if (watch) {
