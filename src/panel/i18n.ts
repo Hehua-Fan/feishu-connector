@@ -9,7 +9,7 @@ export function detectInitialLocale(): Locale {
 }
 
 const zh = {
-  appTitle: '飞书连接器',
+  appTitle: '飞书智能体桥接',
   appSubtitle: 'Feishu / Lark → Orca Agent',
   loadingPanel: '正在加载机器人配置…',
   addBot: '添加机器人',
@@ -351,7 +351,7 @@ const zh = {
 }
 
 const en: typeof zh = {
-  appTitle: 'Feishu Connector',
+  appTitle: 'Feishu Agent Bridge',
   appSubtitle: 'Feishu / Lark → Orca Agent',
   loadingPanel: 'Loading bot settings…',
   addBot: 'Add Bot',

@@ -110,7 +110,7 @@ export function App() {
   const [loadError, setLoadError] = useState('')
   const [selectedBotId, setSelectedBotId] = useState<string | null>(null)
   const [pendingBotId, setPendingBotId] = useState<string | null>(null)
-  const [activeTab, setActiveTab] = useState<DetailTab>('surfaces')
+  const [activeTab, setActiveTab] = useState<DetailTab>('overview')
   const [showWizard, setShowWizard] = useState(false)
   const [showChatAccessModal, setShowChatAccessModal] = useState(false)
   const [showBackupModal, setShowBackupModal] = useState(false)
@@ -921,17 +921,7 @@ export function App() {
 
       {snapshot && snapshot.bots.length === 0 && (
         <div class="fab-empty">
-          <div class="fab-empty-inner" style="max-width: 720px; align-items: stretch; text-align: left;">
-            <SurfacesPanel
-              t={t}
-              surfaces={surfaces}
-              pluginBots={snapshot.bots}
-              loading={surfacesLoading}
-              onRefresh={() => {
-                void requestWorker('connector.getSurfaces', undefined).then(setSurfaces).catch(() => undefined)
-              }}
-              onOpenQr={() => setShowWizard(true)}
-            />
+          <div class="fab-empty-inner">
             <h1>{t.noBotsTitle}</h1>
             <p>{t.noBotsSubtitle}</p>
             <button
@@ -1052,13 +1042,13 @@ export function App() {
             <nav class="fab-tabs" role="tablist">
               {(
                 [
-                  ['surfaces', t.tabSurfaces],
                   ['overview', t.tabOverview],
                   ['rules', t.tabRules],
                   ['agent', t.tabAgent],
                   ['plugins', t.tabPlugins],
                   ['sessions', `${t.tabSessions} (${botSessions.length})`],
-                  ['logs', t.tabLogs]
+                  ['logs', t.tabLogs],
+                  ['surfaces', t.tabSurfaces]
                 ] as [DetailTab, string][]
               ).map(([tabId, label]) => (
                 <button

@@ -4423,7 +4423,7 @@ function App() {
   const [loadError, setLoadError] = d2("");
   const [selectedBotId, setSelectedBotId] = d2(null);
   const [pendingBotId, setPendingBotId] = d2(null);
-  const [activeTab, setActiveTab] = d2("surfaces");
+  const [activeTab, setActiveTab] = d2("overview");
   const [showWizard, setShowWizard] = d2(false);
   const [showChatAccessModal, setShowChatAccessModal] = d2(false);
   const [showBackupModal, setShowBackupModal] = d2(false);
@@ -5082,20 +5082,7 @@ function App() {
       ] })
     ] }),
     loadError && /* @__PURE__ */ u3("div", { class: "fab-loading", children: /* @__PURE__ */ u3("div", { class: "fab-alert fab-alert-danger", children: loadError }) }),
-    snapshot && snapshot.bots.length === 0 && /* @__PURE__ */ u3("div", { class: "fab-empty", children: /* @__PURE__ */ u3("div", { class: "fab-empty-inner", style: "max-width: 720px; align-items: stretch; text-align: left;", children: [
-      /* @__PURE__ */ u3(
-        SurfacesPanel,
-        {
-          t: t3,
-          surfaces,
-          pluginBots: snapshot.bots,
-          loading: surfacesLoading,
-          onRefresh: () => {
-            void requestWorker("connector.getSurfaces", void 0).then(setSurfaces).catch(() => void 0);
-          },
-          onOpenQr: () => setShowWizard(true)
-        }
-      ),
+    snapshot && snapshot.bots.length === 0 && /* @__PURE__ */ u3("div", { class: "fab-empty", children: /* @__PURE__ */ u3("div", { class: "fab-empty-inner", children: [
       /* @__PURE__ */ u3("h1", { children: t3.noBotsTitle }),
       /* @__PURE__ */ u3("p", { children: t3.noBotsSubtitle }),
       /* @__PURE__ */ u3(
@@ -5204,13 +5191,13 @@ function App() {
         ] }),
         saveError && /* @__PURE__ */ u3("div", { class: "fab-alert fab-alert-danger fab-alert-inline", role: "alert", children: saveError }),
         /* @__PURE__ */ u3("nav", { class: "fab-tabs", role: "tablist", children: [
-          ["surfaces", t3.tabSurfaces],
           ["overview", t3.tabOverview],
           ["rules", t3.tabRules],
           ["agent", t3.tabAgent],
           ["plugins", t3.tabPlugins],
           ["sessions", `${t3.tabSessions} (${botSessions.length})`],
-          ["logs", t3.tabLogs]
+          ["logs", t3.tabLogs],
+          ["surfaces", t3.tabSurfaces]
         ].map(([tabId, label]) => /* @__PURE__ */ u3(
           "button",
           {
