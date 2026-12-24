@@ -591,7 +591,7 @@ export async function sendTextReply(
   client: Lark.Client,
   params: { chatId: string; replyToMessageId?: string; replyInThread?: boolean; text: string; uuid?: string }
 ): Promise<string | undefined> {
-  const content = JSON.stringify({ text: params.text })
+  const content = JSON.stringify({ text: params.text.replace(/@_all\b/gi, '').replace(/@all\b/gi, '') })
   if (params.replyToMessageId) {
     const res = await withFeishuRetry(() =>
       client.im.v1.message.reply({
@@ -678,7 +678,7 @@ export async function sendMarkdownBubbleReply(
   if (params.mergedCount && params.mergedCount > 0) {
     prefixLines.push(`> 📚 已解析合并转发记录：共 ${params.mergedCount} 条消息`)
   }
-  const fullMd = [...prefixLines, truncateCardText(params.markdown || '…')].join('\n\n')
+  const fullMd = [...prefixLines, truncateCardText((params.markdown || '…').replace(/@_all\b/gi, '').replace(/@all\b/gi, ''))].join('\n\n')
 
   const paragraphs: Array<Array<Record<string, unknown>>> = [[{ tag: 'md', text: fullMd }]]
   for (const img of params.images ?? []) {
@@ -740,7 +740,7 @@ export async function sendPlainTextBubbleReply(
     images?: UploadedReplyImage[]
   }
 ): Promise<string | undefined> {
-  const plain = markdownToPlainText(params.text)
+  const plain = markdownToPlainText(params.text.replace(/@_all\b/gi, '').replace(/@all\b/gi, ''))
   const fullText = params.voiceTranscript
     ? `🎙️ 语音识别：「${params.voiceTranscript}」\n\n${plain}`
     : plain

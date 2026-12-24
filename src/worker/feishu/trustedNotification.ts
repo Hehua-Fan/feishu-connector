@@ -3,8 +3,9 @@
  * designated group.
  *
  * This path is intentionally separate from the normal user message path:
- * - the user path still accepts only `sender_type: "user"` and keeps every
- *   existing whitelist / admin rule (`messageParser.ts`);
+ * - the normal receive path accepts `sender_type` `user`, and also `app`/`bot`
+ *   in allowed group chats, while keeping every existing human whitelist /
+ *   admin / mention rule (`messageParser.ts`);
  * - this path is disabled by default and only accepts the documented
  *   application sender types (`app` / `bot`, exact match) that also match one
  *   configured group, carry a platform-provided structured @mention of this

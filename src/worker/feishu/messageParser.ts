@@ -14,6 +14,10 @@ export interface FeishuInboundAttachment {
   durationMs?: number
 }
 
+export type FeishuSenderKind = 'user' | 'bot'
+
+export const APP_SENDER_TYPES: ReadonlySet<string> = new Set(['app', 'bot'])
+
 export interface ParsedFeishuMessage {
   messageId: string
   chatId: string
@@ -22,6 +26,8 @@ export interface ParsedFeishuMessage {
   threadId?: string
   rootMessageId?: string
   senderOpenId: string
+  /** `bot` covers Feishu `sender_type` values `app` and `bot`. Missing means `user`. */
+  senderKind?: FeishuSenderKind
   messageType: string
   /** ID of the message this one quotes/replies to, when present. */
   parentMessageId?: string
@@ -288,15 +294,25 @@ export function parseFeishuMessageEvent(
   const msg = event?.message
   if (!msg?.message_id || !msg.chat_id) return null
 
-  // Ignore messages sent by bots/apps to prevent loops
   const allowedChatTypes = new Set(['p2p', 'group', 'topic', 'topic_group'])
+  const senderType = event.sender?.sender_type?.trim().toLowerCase() ?? ''
+  const senderOpenId = event.sender?.sender_id?.open_id?.trim() ?? ''
+  const isUserSender = senderType === 'user'
+  const isBotSender = APP_SENDER_TYPES.has(senderType)
   if (
-    event.sender?.sender_type !== 'user' ||
-    !event.sender.sender_id?.open_id ||
+    (!isUserSender && !isBotSender) ||
+    !senderOpenId ||
     !msg.chat_type ||
     !allowedChatTypes.has(msg.chat_type)
   ) {
     return null
+  }
+  // Bot/app messages are accepted only in group chats, never as this bot's own
+  // echo, and only when this bot's identity is known.
+  if (isBotSender) {
+    if (msg.chat_type === 'p2p') return null
+    if (!botOpenId?.trim()) return null
+    if (senderOpenId === botOpenId.trim()) return null
   }
 
   const messageType = msg.message_type || 'text'
@@ -325,7 +341,6 @@ export function parseFeishuMessageEvent(
   const threadId = msg.chat_type === 'p2p' || !rawThreadId ? undefined : rawThreadId
   const chatType: FeishuChatType =
     msg.chat_type === 'p2p' ? 'p2p' : threadId ? 'topic' : 'group'
-  const senderOpenId = event.sender?.sender_id?.open_id ?? ''
   const createTimeMs = normalizeFeishuTimestampMs(msg.create_time)
   const eventTimeMs = normalizeFeishuTimestampMs(event.create_time ?? event.header?.create_time)
   const createTime = createTimeMs ?? eventTimeMs ?? Date.now()
@@ -338,6 +353,7 @@ export function parseFeishuMessageEvent(
     ...(threadId && rootMessageId ? { rootMessageId } : {}),
     ...(msg.parent_id?.trim() ? { parentMessageId: msg.parent_id.trim() } : {}),
     senderOpenId,
+    senderKind: isBotSender ? 'bot' : 'user',
     messageType,
     rawText,
     cleanText,

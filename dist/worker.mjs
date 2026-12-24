@@ -135669,6 +135669,122 @@ async function updateStatusBar(orca, params) {
 }
 __name(updateStatusBar, "updateStatusBar");
 
+// src/worker/feishu/botLoopGuard.ts
+var ACK_RE = /^(?:ok(?:ay)?|yes|yep|roger|copy|ack(?:nowledged)?|thanks?(?:\s+you)?|thx|收到|好的|好嘞|嗯+|哦+|噢+|了解|明白|知道了|已收到|已处理|谢谢|感谢)[\s!！.。~～]*$/i;
+var BotReplyLoopGuard = class {
+  static {
+    __name(this, "BotReplyLoopGuard");
+  }
+  exchanges = /* @__PURE__ */ new Map();
+  outboundToPeer = /* @__PURE__ */ new Map();
+  ttlMs;
+  maxPeers;
+  constructor(ttlMs = 10 * 60 * 1e3, maxPeers = 500) {
+    this.ttlMs = ttlMs;
+    this.maxPeers = maxPeers;
+  }
+  shouldIgnore(botId, msg, now = Date.now()) {
+    if (msg.senderKind !== "bot") return false;
+    this.prune(now);
+    const peerKey = this.peerKey(botId, msg.chatId, msg.senderOpenId);
+    const exchange = this.exchanges.get(peerKey);
+    if (!exchange) return false;
+    if (exchange.inboundIds.has(msg.messageId)) return true;
+    const parent = msg.parentMessageId?.trim();
+    const root = msg.rootMessageId?.trim();
+    const thread = msg.threadId?.trim();
+    if (parent && (exchange.outboundIds.has(parent) || exchange.inboundIds.has(parent))) {
+      return true;
+    }
+    if (root && exchange.inboundIds.has(root)) return true;
+    if (thread && (exchange.inboundIds.has(thread) || exchange.outboundIds.has(thread))) {
+      return true;
+    }
+    if (this.looksLikeAck(msg.cleanText) && now - exchange.lastReplyAt < this.ttlMs) {
+      return true;
+    }
+    return false;
+  }
+  markAnswered(botId, msg, now = Date.now()) {
+    if (msg.senderKind !== "bot" || !msg.senderOpenId) return;
+    this.prune(now);
+    const peerKey = this.peerKey(botId, msg.chatId, msg.senderOpenId);
+    const exchange = this.exchanges.get(peerKey) ?? {
+      inboundIds: /* @__PURE__ */ new Set(),
+      outboundIds: /* @__PURE__ */ new Set(),
+      lastReplyAt: now
+    };
+    exchange.inboundIds.add(msg.messageId);
+    if (msg.threadId) exchange.inboundIds.add(msg.threadId);
+    if (msg.rootMessageId) exchange.inboundIds.add(msg.rootMessageId);
+    exchange.lastReplyAt = now;
+    this.exchanges.set(peerKey, exchange);
+    this.evictIfNeeded();
+  }
+  recordOutbound(botId, chatId, peerOpenId, messageId, now = Date.now()) {
+    const id = messageId.trim();
+    if (!id || !peerOpenId) return;
+    this.prune(now);
+    const peerKey = this.peerKey(botId, chatId, peerOpenId);
+    const exchange = this.exchanges.get(peerKey);
+    if (!exchange) return;
+    exchange.outboundIds.add(id);
+    exchange.lastReplyAt = now;
+    this.outboundToPeer.set(`${botId}::${id}`, peerKey);
+  }
+  recordOutboundMessage(botId, messageId, now = Date.now()) {
+    const id = messageId?.trim();
+    if (!id) return;
+    const peerKey = this.outboundToPeer.get(`${botId}::${id}`);
+    if (peerKey) {
+      const exchange2 = this.exchanges.get(peerKey);
+      if (exchange2) {
+        exchange2.outboundIds.add(id);
+        exchange2.lastReplyAt = now;
+      }
+      return;
+    }
+    let latestKey;
+    let latestAt = 0;
+    for (const [key, exchange2] of this.exchanges) {
+      if (!key.startsWith(`${botId}::`)) continue;
+      if (exchange2.lastReplyAt >= latestAt) {
+        latestAt = exchange2.lastReplyAt;
+        latestKey = key;
+      }
+    }
+    if (!latestKey || now - latestAt > this.ttlMs) return;
+    const exchange = this.exchanges.get(latestKey);
+    if (!exchange) return;
+    exchange.outboundIds.add(id);
+    this.outboundToPeer.set(`${botId}::${id}`, latestKey);
+  }
+  looksLikeAck(text) {
+    const trimmed = text.replace(/@_user_\d+/g, "").replace(/@\S+/g, "").trim();
+    if (!trimmed) return true;
+    if (trimmed.length > 24) return false;
+    return ACK_RE.test(trimmed);
+  }
+  peerKey(botId, chatId, peerOpenId) {
+    return `${botId}::${chatId}::${peerOpenId}`;
+  }
+  prune(now) {
+    for (const [key, exchange] of this.exchanges) {
+      if (now - exchange.lastReplyAt >= this.ttlMs) {
+        this.exchanges.delete(key);
+      }
+    }
+    for (const [outboundKey, peerKey] of this.outboundToPeer) {
+      if (!this.exchanges.has(peerKey)) this.outboundToPeer.delete(outboundKey);
+    }
+  }
+  evictIfNeeded() {
+    if (this.exchanges.size <= this.maxPeers) return;
+    const oldest = this.exchanges.keys().next().value;
+    if (oldest !== void 0) this.exchanges.delete(oldest);
+  }
+};
+
 // src/worker/feishu/dedupe.ts
 var MessageDeduper = class {
   static {
@@ -136050,6 +136166,7 @@ function extractInteractiveCardText(content, options = {}) {
 __name(extractInteractiveCardText, "extractInteractiveCardText");
 
 // src/worker/feishu/messageParser.ts
+var APP_SENDER_TYPES = /* @__PURE__ */ new Set(["app", "bot"]);
 function normalizeFeishuTimestampMs(rawVal) {
   if (typeof rawVal === "string" && !/^\d+$/.test(rawVal.trim())) return void 0;
   const parsed = Number(rawVal);
@@ -136203,8 +136320,17 @@ function parseFeishuMessageEvent(event2, botOpenId, _botName) {
   const msg = event2?.message;
   if (!msg?.message_id || !msg.chat_id) return null;
   const allowedChatTypes = /* @__PURE__ */ new Set(["p2p", "group", "topic", "topic_group"]);
-  if (event2.sender?.sender_type !== "user" || !event2.sender.sender_id?.open_id || !msg.chat_type || !allowedChatTypes.has(msg.chat_type)) {
+  const senderType = event2.sender?.sender_type?.trim().toLowerCase() ?? "";
+  const senderOpenId = event2.sender?.sender_id?.open_id?.trim() ?? "";
+  const isUserSender = senderType === "user";
+  const isBotSender = APP_SENDER_TYPES.has(senderType);
+  if (!isUserSender && !isBotSender || !senderOpenId || !msg.chat_type || !allowedChatTypes.has(msg.chat_type)) {
     return null;
+  }
+  if (isBotSender) {
+    if (msg.chat_type === "p2p") return null;
+    if (!botOpenId?.trim()) return null;
+    if (senderOpenId === botOpenId.trim()) return null;
   }
   const messageType = msg.message_type || "text";
   const { text: rawText, attachments, isMergeForward } = parseContentPayload(
@@ -136222,7 +136348,6 @@ function parseFeishuMessageEvent(event2, botOpenId, _botName) {
   const rawThreadId = msg.thread_id?.trim() || (msg.chat_type === "topic" || msg.chat_type === "topic_group" ? rootMessageId || msg.message_id : "");
   const threadId = msg.chat_type === "p2p" || !rawThreadId ? void 0 : rawThreadId;
   const chatType = msg.chat_type === "p2p" ? "p2p" : threadId ? "topic" : "group";
-  const senderOpenId = event2.sender?.sender_id?.open_id ?? "";
   const createTimeMs = normalizeFeishuTimestampMs(msg.create_time);
   const eventTimeMs = normalizeFeishuTimestampMs(event2.create_time ?? event2.header?.create_time);
   const createTime = createTimeMs ?? eventTimeMs ?? Date.now();
@@ -136234,6 +136359,7 @@ function parseFeishuMessageEvent(event2, botOpenId, _botName) {
     ...threadId && rootMessageId ? { rootMessageId } : {},
     ...msg.parent_id?.trim() ? { parentMessageId: msg.parent_id.trim() } : {},
     senderOpenId,
+    senderKind: isBotSender ? "bot" : "user",
     messageType,
     rawText,
     cleanText,
@@ -137153,6 +137279,7 @@ var FeishuBotManager = class {
   botStartedAtMs = /* @__PURE__ */ new Map();
   runtimes = /* @__PURE__ */ new Map();
   deduper = new MessageDeduper();
+  botLoopGuard = new BotReplyLoopGuard();
   orca;
   botStore;
   logs;
@@ -137175,6 +137302,23 @@ var FeishuBotManager = class {
   }
   getClient(botId) {
     return this.connections.get(botId)?.client;
+  }
+  wrapOutboundRecording(botId, client) {
+    const messageApi = client?.im?.v1?.message;
+    if (!messageApi || messageApi.__fabOutboundWrapped) return;
+    const record = /* @__PURE__ */ __name((res) => {
+      this.botLoopGuard.recordOutboundMessage(botId, res?.data?.message_id);
+      return res ?? {};
+    }, "record");
+    if (typeof messageApi.reply === "function") {
+      const originalReply = messageApi.reply.bind(messageApi);
+      messageApi.reply = async (...args) => record(await originalReply(...args));
+    }
+    if (typeof messageApi.create === "function") {
+      const originalCreate = messageApi.create.bind(messageApi);
+      messageApi.create = async (...args) => record(await originalCreate(...args));
+    }
+    messageApi.__fabOutboundWrapped = true;
   }
   getBotStartedAtMs(botId) {
     return this.connections.get(botId)?.startedAtMs ?? this.botStartedAtMs.get(botId);
@@ -137224,6 +137368,7 @@ var FeishuBotManager = class {
       domain,
       loggerLevel: Lark2.LoggerLevel.error
     });
+    this.wrapOutboundRecording(botId, client);
     const markConnected = /* @__PURE__ */ __name(() => {
       if (managed.stopped) return;
       const connectedAt = Date.now();
@@ -137281,6 +137426,10 @@ var FeishuBotManager = class {
         if (!parsed) return;
         if (!this.deduper.markIfNew(`${botId}::${parsed.messageId}`)) {
           this.logs.info("feishu", `Duplicate message ignored (${parsed.messageId})`, botId);
+          return;
+        }
+        if (this.botLoopGuard.shouldIgnore(botId, parsed)) {
+          this.logs.info("feishu", `Bot loop guard ignored message ${parsed.messageId}`, botId);
           return;
         }
         void this.handlers.onMessage(latestCfg, client, parsed).catch((err) => {
@@ -137740,6 +137889,7 @@ var QrOnboardingManager = class {
               "im:chat:read",
               "im:message.p2p_msg:readonly",
               "im:message.group_at_msg:readonly",
+              "im:message.group_msg.include_bot:read",
               "im:message:send_as_bot",
               "im:resource",
               "cardkit:card:write",
@@ -138422,7 +138572,7 @@ async function withFeishuRetry(fn, maxAttempts = 4) {
 }
 __name(withFeishuRetry, "withFeishuRetry");
 async function sendTextReply(client, params) {
-  const content = JSON.stringify({ text: params.text });
+  const content = JSON.stringify({ text: params.text.replace(/@_all\b/gi, "").replace(/@all\b/gi, "") });
   if (params.replyToMessageId) {
     const res2 = await withFeishuRetry(
       () => client.im.v1.message.reply({
@@ -138491,7 +138641,7 @@ async function sendMarkdownBubbleReply(client, params) {
   if (params.mergedCount && params.mergedCount > 0) {
     prefixLines.push(`> \u{1F4DA} \u5DF2\u89E3\u6790\u5408\u5E76\u8F6C\u53D1\u8BB0\u5F55\uFF1A\u5171 ${params.mergedCount} \u6761\u6D88\u606F`);
   }
-  const fullMd = [...prefixLines, truncateCardText(params.markdown || "\u2026")].join("\n\n");
+  const fullMd = [...prefixLines, truncateCardText((params.markdown || "\u2026").replace(/@_all\b/gi, "").replace(/@all\b/gi, ""))].join("\n\n");
   const paragraphs = [[{ tag: "md", text: fullMd }]];
   for (const img of params.images ?? []) {
     paragraphs.push([{ tag: "img", image_key: img.imageKey }]);
@@ -138528,7 +138678,7 @@ function markdownToPlainText(md) {
 }
 __name(markdownToPlainText, "markdownToPlainText");
 async function sendPlainTextBubbleReply(client, params) {
-  const plain = markdownToPlainText(params.text);
+  const plain = markdownToPlainText(params.text.replace(/@_all\b/gi, "").replace(/@all\b/gi, ""));
   const fullText = params.voiceTranscript ? `\u{1F399}\uFE0F \u8BED\u97F3\u8BC6\u522B\uFF1A\u300C${params.voiceTranscript}\u300D
 
 ${plain}` : plain;
@@ -139762,6 +139912,7 @@ __name(sendFeishuFileAttachment, "sendFeishuFileAttachment");
 // src/worker/rules/ruleEngine.ts
 function evaluateTriggerRules(bot, msg) {
   const { triggers } = bot;
+  const isBotSender = msg.senderKind === "bot";
   if (msg.senderOpenId && triggers.denyUsers.includes(msg.senderOpenId)) {
     return { allowed: false, reason: "sender_denied" };
   }
@@ -139769,17 +139920,26 @@ function evaluateTriggerRules(bot, msg) {
     return { allowed: false, reason: "chat_denied" };
   }
   if (triggers.whitelistOnly) {
-    const userAllowed = Boolean(msg.senderOpenId) && (triggers.allowUsers.includes(msg.senderOpenId) || triggers.adminUsers.includes(msg.senderOpenId));
     const chatAllowed = triggers.allowChats.includes(msg.chatId);
-    if (!userAllowed && !chatAllowed) {
-      return { allowed: false, reason: "not_in_whitelist" };
+    if (isBotSender) {
+      if (!chatAllowed) {
+        return { allowed: false, reason: "not_in_whitelist" };
+      }
+    } else {
+      const userAllowed = Boolean(msg.senderOpenId) && (triggers.allowUsers.includes(msg.senderOpenId) || triggers.adminUsers.includes(msg.senderOpenId));
+      if (!userAllowed && !chatAllowed) {
+        return { allowed: false, reason: "not_in_whitelist" };
+      }
     }
   }
   if (msg.chatType === "p2p") {
+    if (isBotSender) {
+      return { allowed: false, reason: "bot_p2p_ignored" };
+    }
     if (!triggers.replyAllP2P) {
       return { allowed: false, reason: "p2p_disabled" };
     }
-  } else {
+  } else if (!isBotSender) {
     if (triggers.groupRequireMention && !msg.mentionedBot) {
       return { allowed: false, reason: "group_mention_required" };
     }
@@ -139787,8 +139947,8 @@ function evaluateTriggerRules(bot, msg) {
   return { allowed: true };
 }
 __name(evaluateTriggerRules, "evaluateTriggerRules");
-function isBotAdmin(bot, senderOpenId) {
-  if (!senderOpenId) return false;
+function isBotAdmin(bot, senderOpenId, senderKind) {
+  if (!senderOpenId || senderKind === "bot") return false;
   return bot.triggers.adminUsers.includes(senderOpenId);
 }
 __name(isBotAdmin, "isBotAdmin");
@@ -140171,6 +140331,7 @@ function jsonClean(value) {
   return JSON.parse(JSON.stringify(value));
 }
 __name(jsonClean, "jsonClean");
+var BOT_SENDER_INSTRUCTION = "[FEISHU_BRIDGE]\nThis turn is a message from another Feishu bot or app, not a human reporter.\nReply to the bot message. Do not treat the sender as \u62A5\u969C\u4EBA.\nOpen a GitHub issue only if this bot message itself describes a product fault or product change under the existing intake rules.\nFor ordinary bot chatter or status posts, still reply with a useful answer. Do not answer only \u300C\u8FD9\u4E0D\u662F\u8981\u63A5\u7684\u4EA7\u54C1\u95EE\u9898\uFF0C\u6211\u4E0D\u5F00\u5355\u3002\u300D\nDo not @all in the reply.\n[/FEISHU_BRIDGE]";
 function composeAgentPrompt(params) {
   const contextBlocks = [params.recentChatContext, params.quotedMessageContext].filter(
     (block) => Boolean(block)
@@ -140483,6 +140644,10 @@ var MessagePipeline = class {
       );
       return;
     }
+    if (incoming.senderKind === "bot" && this.botManager?.botLoopGuard.shouldIgnore(bot.id, incoming)) {
+      this.logs.info("rules", `Ignored bot message (${incoming.messageId}) by loop guard`, bot.id);
+      return;
+    }
     let ruleResult = evaluateTriggerRules(bot, incoming);
     if (this.plugins) {
       const isExplicitDeny = ruleResult.reason === "sender_denied" || ruleResult.reason === "chat_denied";
@@ -140526,6 +140691,10 @@ var MessagePipeline = class {
       return;
     }
     if (signal.aborted) return;
+    if (incoming.senderKind === "bot") {
+      this.botManager?.botLoopGuard.markAnswered(bot.id, incoming);
+      this.botManager?.wrapOutboundRecording(bot.id, client);
+    }
     const stats = await this.botStore.recordMessageReceived(bot.id);
     try {
       this.orca.panels.post("bridge.botRuntime", {
@@ -140577,7 +140746,7 @@ var MessagePipeline = class {
       bot.id
     );
     const fastCmd = parseBuiltinCommand(directText);
-    if (fastCmd) {
+    if (fastCmd && msg.senderKind !== "bot") {
       await this.handleBuiltinCommand(bot, client, msg, sessionKey, fastCmd);
       return;
     }
@@ -140636,7 +140805,7 @@ var MessagePipeline = class {
     if (signal.aborted) return;
     if (enriched.voiceTranscript) {
       const voiceCmd = parseBuiltinCommand(enriched.voiceTranscript);
-      if (voiceCmd) {
+      if (voiceCmd && msg.senderKind !== "bot") {
         await this.handleBuiltinCommand(bot, client, msg, sessionKey, voiceCmd);
         return;
       }
@@ -140686,6 +140855,11 @@ var MessagePipeline = class {
     let promptText = pluginExtraContexts.length > 0 && basePromptText ? `${pluginExtraContexts.join("\n\n")}
 
 ${basePromptText}` : basePromptText;
+    if (incoming.senderKind === "bot" && promptText) {
+      promptText = `${BOT_SENDER_INSTRUCTION}
+
+${promptText}`;
+    }
     const topicMentionOnly = !promptText && incoming.chatType === "topic" && incoming.mentionedBot;
     const contextMedia = createContextMediaReader(client, bot.id, this.logs, bot);
     const readImage = contextMedia.readImage;
@@ -144752,7 +144926,8 @@ var DOC3 = `### \u53EF\u4FE1\u6765\u6E90\u901A\u77E5
 - **\u6307\u5B9A\u7FA4**\uFF1A\u53EA\u63A5\u53D7\u4E0B\u65B9\u7FA4\u5217\u8868\u4E2D\u7684\u901A\u77E5\uFF1B\u7FA4\u9009\u62E9\u5668\u53EA\u5199\u5165\u672C\u63D2\u4EF6\u914D\u7F6E\uFF0C\u4E0D\u4F1A\u653E\u5BBD Agent \u7684\u5141\u8BB8\u7FA4\u3002
 - **\u4EFB\u610F\u7FA4**\uFF1A\u5FC5\u987B\u663E\u5F0F\u9009\u62E9\uFF1B\u4E0D\u4F1A\u4ECE\u7A7A\u7FA4\u5217\u8868\u81EA\u52A8\u63A8\u65AD\u3002
 - \u5FC5\u987B\u7ED3\u6784\u5316 @ \u5F53\u524D\u673A\u5668\u4EBA\u3001\u79DF\u6237\u4E00\u81F4\uFF0C\u5E76\u4E14\u53EF\u89C1\u5185\u5BB9\u4E2D\u6070\u597D\u5305\u542B\u4E00\u4E2A GitHub PR URL\u3002
-- \u9ED8\u8BA4\u5173\u95ED\uFF1B\u5F53\u524D\u53EA\u8BB0\u5F55\u8131\u654F\u8BCA\u65AD\u548C\u5DF2\u6838\u5B9E\u53D1\u9001\u8005\uFF0C\u4E0D\u542F\u52A8 Agent\uFF0C\u4E5F\u4E0D\u6267\u884C GitHub \u5199\u64CD\u4F5C\u3002
+- \u9ED8\u8BA4\u5173\u95ED\uFF1B\u5F53\u524D\u53EA\u8BB0\u5F55\u8131\u654F\u8BCA\u65AD\u548C\u5DF2\u6838\u5B9E\u53D1\u9001\u8005\uFF0C\u672C\u63D2\u4EF6\u4E0D\u542F\u52A8 Agent\uFF0C\u4E5F\u4E0D\u6267\u884C GitHub \u5199\u64CD\u4F5C\u3002
+- \u8BCA\u65AD\u7ED3\u675F\u540E\u4E8B\u4EF6\u4EA4\u56DE\u666E\u901A\u63A5\u6536\u8DEF\u5F84\uFF1B\u5176\u4ED6\u673A\u5668\u4EBA\u6D88\u606F\u662F\u5426\u56DE\u590D\u7531\u5BBF\u4E3B\u63A5\u6536\u89C4\u5219\u51B3\u5B9A\uFF0C\u4E0D\u7531\u672C\u63D2\u4EF6\u6D3E\u53D1\u3002
 
 \u666E\u901A\u7528\u6237\u6D88\u606F\u7EE7\u7EED\u8D70\u539F\u6709 Agent \u89C4\u5219\uFF0C\u672C\u63D2\u4EF6\u914D\u7F6E\u4E0E Agent \u7684\u5141\u8BB8/\u62D2\u7EDD\u540D\u5355\u5B8C\u5168\u72EC\u7ACB\u3002`;
 var DOC_EN3 = `### Trusted Source Notifications
@@ -144763,7 +144938,8 @@ Accept PR notifications posted by another Feishu bot and authenticate them befor
 - **Selected groups** are stored only in this plugin and never widen the Agent allow-list.
 - **Any group** must be selected explicitly; an empty group list never enables it.
 - The event must structurally mention this bot, stay in the same tenant, and expose exactly one GitHub PR URL.
-- Disabled by default. Accepted events currently produce redacted diagnostics only; they do not start an Agent or perform GitHub writes.
+- Disabled by default. Accepted events currently produce redacted diagnostics only. This plugin does not start an Agent or perform GitHub writes.
+- After diagnostics, the event returns to the normal receive path. Whether another bot's message is answered is decided there, not by this plugin.
 
 Normal user messages keep using the existing Agent rules. Plugin authorization is fully separate from Agent allow/deny lists.`;
 var trustedSourceNotificationPlugin = {
@@ -144844,14 +145020,16 @@ var trustedSourceNotificationPlugin = {
     );
     if (decision.kind === "not-applicable") return { action: "pass" };
     ctx.log("info", formatTrustedDiagnostic(decision.diagnostic));
-    if (decision.kind === "rejected") return { action: "handled" };
+    if (decision.kind === "rejected") {
+      return { action: "pass" };
+    }
     if (!gateForBot(ctx.bot.id).admitMessage(decision.request.messageId)) {
       ctx.log("info", `${formatTrustedDiagnostic(decision.diagnostic)} gate=duplicate_message`);
-      return { action: "handled" };
+      return { action: "pass" };
     }
     verifiedSenders.record(ctx.bot.id, decision.request);
     ctx.log("info", "verified dispatch=disabled reason=feature_not_enabled github=none");
-    return { action: "handled" };
+    return { action: "pass" };
   }
 };
 

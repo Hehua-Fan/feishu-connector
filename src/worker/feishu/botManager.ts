@@ -5,6 +5,7 @@ import type { BotSecrets, BotStore } from '../store/botStore'
 import { notifyUser } from '../store/hostCall'
 import type { LogStore } from '../store/logStore'
 import type { PluginManager } from '../plugins'
+import { BotReplyLoopGuard } from './botLoopGuard'
 import { MessageDeduper } from './dedupe'
 import {
   parseFeishuMessageEvent,
@@ -116,6 +117,7 @@ export class FeishuBotManager {
   private readonly botStartedAtMs = new Map<string, number>()
   private readonly runtimes = new Map<string, BotRuntimeStatus>()
   private readonly deduper = new MessageDeduper()
+  readonly botLoopGuard = new BotReplyLoopGuard()
   private readonly orca: OrcaWorkerApi
   private readonly botStore: BotStore
   private readonly logs: LogStore
@@ -147,6 +149,30 @@ export class FeishuBotManager {
 
   getClient(botId: string): Lark.Client | undefined {
     return this.connections.get(botId)?.client
+  }
+
+  wrapOutboundRecording(botId: string, client: Lark.Client): void {
+    const messageApi = client?.im?.v1?.message as
+      | {
+          reply?: (...args: unknown[]) => Promise<{ data?: { message_id?: string } }>
+          create?: (...args: unknown[]) => Promise<{ data?: { message_id?: string } }>
+          __fabOutboundWrapped?: boolean
+        }
+      | undefined
+    if (!messageApi || messageApi.__fabOutboundWrapped) return
+    const record = (res: { data?: { message_id?: string } } | undefined) => {
+      this.botLoopGuard.recordOutboundMessage(botId, res?.data?.message_id)
+      return res ?? {}
+    }
+    if (typeof messageApi.reply === 'function') {
+      const originalReply = messageApi.reply.bind(messageApi)
+      messageApi.reply = async (...args: unknown[]) => record(await originalReply(...args))
+    }
+    if (typeof messageApi.create === 'function') {
+      const originalCreate = messageApi.create.bind(messageApi)
+      messageApi.create = async (...args: unknown[]) => record(await originalCreate(...args))
+    }
+    messageApi.__fabOutboundWrapped = true
   }
 
   getBotStartedAtMs(botId: string): number | undefined {
@@ -209,6 +235,7 @@ export class FeishuBotManager {
       domain,
       loggerLevel: Lark.LoggerLevel.error
     })
+    this.wrapOutboundRecording(botId, client)
 
     const markConnected = () => {
       if (managed.stopped) return
@@ -271,6 +298,10 @@ export class FeishuBotManager {
         if (!parsed) return
         if (!this.deduper.markIfNew(`${botId}::${parsed.messageId}`)) {
           this.logs.info('feishu', `Duplicate message ignored (${parsed.messageId})`, botId)
+          return
+        }
+        if (this.botLoopGuard.shouldIgnore(botId, parsed)) {
+          this.logs.info('feishu', `Bot loop guard ignored message ${parsed.messageId}`, botId)
           return
         }
 
