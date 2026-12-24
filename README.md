@@ -63,13 +63,13 @@ orca plugin validate .
 - 基于飞书官方 SDK `Lark.registerApp` 设备授权流，在弹窗中直接生成二维码与授权链接。
 - 使用**手机飞书 / Lark 扫码**，或点击 **「在浏览器中打开授权页」** 一键确认：
   - 自动创建机器人应用并开启 **机器人能力**；
-  - 自动开通消息读写权限、订阅 `im.message.receive_v1` 长连接事件与 `card.action.trigger` 卡片回调；
+  - 自动开通消息读写权限（含接收群内其他机器人消息所需的 `im:message.group_msg.include_bot:read`，是否最终授予取决于租户审批，开通结果需在开放平台核实）、订阅 `im.message.receive_v1` 长连接事件与 `card.action.trigger` 卡片回调；
   - 自动拉取 `App ID`、`App Secret`、机器人头像，并自动将扫码人的 `open_id` 加入允许的发送者名单与管理员列表。
 
 ### 2. 手动输入已有应用凭证
 若已有飞书开放平台企业自建应用，可按以下步骤检查配置后填入 `App ID` 与 `App Secret`：
 1. 登录 [飞书开放平台](https://open.feishu.cn/app)（或国际版 [Lark 开放平台](https://open.larksuite.com/app)）创建企业自建应用，并在「应用能力」开启 **机器人**。
-2. 在「权限管理」开通：`im:message`、`im:message.p2p_msg:readonly`、`im:message.group_at_msg:readonly`、`im:message:send_as_bot`；读取消息中的图片/文件/视频/语音资源还需 `im:resource`。若需要读取消息中的飞书文档，另需文档读取与文档图片下载权限（如 `docx:document:readonly`、`wiki:wiki:readonly`、`drive:drive:readonly`、`docs:document.media:download`，以飞书后台实际权限名称为准），并把文档/知识空间共享给该应用。
+2. 在「权限管理」开通：`im:message`、`im:message.p2p_msg:readonly`、`im:message.group_at_msg:readonly`、`im:message:send_as_bot`；读取消息中的图片/文件/视频/语音资源还需 `im:resource`。若需要接收已加入群里其他机器人发出的消息（含 `@all`），还需申请 `im:message.group_msg.include_bot:read`。连接器只在其他机器人 @ 本机器人或 `@all` 时回复；既没有 @ 本机器人、也没有 `@all` 的 bot 消息会被忽略。该权限是否已在当前租户开通需在开放平台核实，本文不声称已经授予。若需要读取消息中的飞书文档，另需文档读取与文档图片下载权限（如 `docx:document:readonly`、`wiki:wiki:readonly`、`drive:drive:readonly`、`docs:document.media:download`，以飞书后台实际权限名称为准），并把文档/知识空间共享给该应用。
 3. 在「事件与回调 → 事件配置」选择 **使用长连接接收事件（WebSocket）**，添加 `im.message.receive_v1`；建议再添加 `im.message.recalled_v1`，用于原消息撤回时取消对应任务。
 4. （可选，用于“需确认模式”审批卡片）在「回调配置」选择 **长连接** 并添加 `card.action.trigger`。
 5. 在「版本管理与发布」创建版本并发布。

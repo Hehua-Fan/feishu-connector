@@ -57,7 +57,8 @@ const DOC = `### 可信来源通知
 - **指定群**：只接受下方群列表中的通知；群选择器只写入本插件配置，不会放宽 Agent 的允许群。
 - **任意群**：必须显式选择；不会从空群列表自动推断。
 - 必须结构化 @ 当前机器人、租户一致，并且可见内容中恰好包含一个 GitHub PR URL。
-- 默认关闭；当前只记录脱敏诊断和已核实发送者，不启动 Agent，也不执行 GitHub 写操作。
+- 默认关闭；当前只记录脱敏诊断和已核实发送者，本插件不启动 Agent，也不执行 GitHub 写操作。
+- 诊断结束后事件交回普通接收路径；其他机器人消息是否回复由宿主接收规则决定，不由本插件派发。
 
 普通用户消息继续走原有 Agent 规则，本插件配置与 Agent 的允许/拒绝名单完全独立。`
 
@@ -69,7 +70,8 @@ Accept PR notifications posted by another Feishu bot and authenticate them befor
 - **Selected groups** are stored only in this plugin and never widen the Agent allow-list.
 - **Any group** must be selected explicitly; an empty group list never enables it.
 - The event must structurally mention this bot, stay in the same tenant, and expose exactly one GitHub PR URL.
-- Disabled by default. Accepted events currently produce redacted diagnostics only; they do not start an Agent or perform GitHub writes.
+- Disabled by default. Accepted events currently produce redacted diagnostics only. This plugin does not start an Agent or perform GitHub writes.
+- After diagnostics, the event returns to the normal receive path. Whether another bot's message is answered is decided there, not by this plugin.
 
 Normal user messages keep using the existing Agent rules. Plugin authorization is fully separate from Agent allow/deny lists.`
 
@@ -159,15 +161,19 @@ export const trustedSourceNotificationPlugin: BridgePlugin = {
     if (decision.kind === 'not-applicable') return { action: 'pass' }
 
     ctx.log('info', formatTrustedDiagnostic(decision.diagnostic))
-    if (decision.kind === 'rejected') return { action: 'handled' }
+    if (decision.kind === 'rejected') {
+      // Diagnostics only. The normal receive path decides whether to reply.
+      return { action: 'pass' }
+    }
 
     if (!gateForBot(ctx.bot.id).admitMessage(decision.request.messageId)) {
       ctx.log('info', `${formatTrustedDiagnostic(decision.diagnostic)} gate=duplicate_message`)
-      return { action: 'handled' }
+      return { action: 'pass' }
     }
 
     verifiedSenders.record(ctx.bot.id, decision.request)
     ctx.log('info', 'verified dispatch=disabled reason=feature_not_enabled github=none')
-    return { action: 'handled' }
+    // Reply, if any, is handled by the normal bot-message path, not this plugin.
+    return { action: 'pass' }
   }
 }

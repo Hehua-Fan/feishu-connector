@@ -17,6 +17,7 @@ import { FeishuTurnStop, ownsFeishuPrompt } from '../src/worker/agents/feishuTur
 import { FeishuCotProgress } from '../src/worker/feishu/cotProgress.ts'
 import { FeishuRunJournal } from '../src/worker/store/runJournal.ts'
 import { MessageDeduper } from '../src/worker/feishu/dedupe.ts'
+import { BotReplyLoopGuard } from '../src/worker/feishu/botLoopGuard.ts'
 import { createContextFileReader, createContextImageReader, enrichIncomingMessage } from '../src/worker/feishu/multimodal.ts'
 import {
   extractReadableText,
@@ -772,9 +773,171 @@ describe('Feishu messageParser', () => {
     assert.match(text, /npm test/)
   })
 
-  it('ignores non-user (bot/app) sender events', () => {
+  it('keeps the user path unchanged', () => {
+    const parsed = parseFeishuMessageEvent(
+      {
+        sender: { sender_type: 'user', sender_id: { open_id: 'ou_user_1' } },
+        message: {
+          message_id: 'om_user_keep',
+          chat_id: 'oc_group_1',
+          chat_type: 'group',
+          message_type: 'text',
+          content: JSON.stringify({ text: '@_user_1 hello' }),
+          mentions: [{ key: '@_user_1', id: { open_id: 'ou_bot_123' }, name: 'DevBot' }]
+        }
+      },
+      'ou_bot_123',
+      'DevBot'
+    )
+    assert.ok(parsed)
+    assert.equal(parsed.senderKind, 'user')
+    assert.equal(parsed.senderOpenId, 'ou_user_1')
+    assert.equal(parsed.mentionedBot, true)
+  })
+
+  it('accepts other bot/app senders in group chats', () => {
+    for (const senderType of ['app', 'bot'] as const) {
+      const parsed = parseFeishuMessageEvent(
+        {
+          sender: { sender_type: senderType, sender_id: { open_id: 'ou_other_bot' } },
+          message: {
+            message_id: `om_${senderType}_1`,
+            chat_id: 'oc_group_1',
+            chat_type: 'group',
+            message_type: 'text',
+            content: JSON.stringify({ text: '@_all status update' }),
+            mentions: [{ key: '@_all', name: 'all' }]
+          }
+        },
+        'ou_bot_123',
+        'DevBot'
+      )
+      assert.ok(parsed, senderType)
+      assert.equal(parsed.senderKind, 'bot')
+      assert.equal(parsed.senderOpenId, 'ou_other_bot')
+      assert.equal(parsed.mentionedBot, false)
+      assert.equal(parsed.mentionedAll, true)
+      assert.equal(parsed.chatType, 'group')
+    }
+  })
+
+  it('parses a bot @ of this bot and a bot message with neither @ nor @all', () => {
+    const mentioned = parseFeishuMessageEvent(
+      {
+        sender: { sender_type: 'app', sender_id: { open_id: 'ou_other_bot' } },
+        message: {
+          message_id: 'om_bot_at',
+          chat_id: 'oc_group_1',
+          chat_type: 'group',
+          message_type: 'text',
+          content: JSON.stringify({ text: '@_user_1 please continue' }),
+          mentions: [{ key: '@_user_1', id: { open_id: 'ou_bot_123' }, name: 'DevBot' }]
+        }
+      },
+      'ou_bot_123',
+      'DevBot'
+    )
+    assert.ok(mentioned)
+    assert.equal(mentioned.senderKind, 'bot')
+    assert.equal(mentioned.mentionedBot, true)
+    assert.equal(mentioned.mentionedAll, false)
+
+    const neither = parseFeishuMessageEvent(
+      {
+        sender: { sender_type: 'bot', sender_id: { open_id: 'ou_other_bot' } },
+        message: {
+          message_id: 'om_bot_plain',
+          chat_id: 'oc_group_1',
+          chat_type: 'group',
+          message_type: 'text',
+          content: JSON.stringify({ text: 'status update with no mention' })
+        }
+      },
+      'ou_bot_123',
+      'DevBot'
+    )
+    assert.ok(neither)
+    assert.equal(neither.senderKind, 'bot')
+    assert.equal(neither.mentionedBot, false)
+    assert.equal(neither.mentionedAll, false)
+
+    const contentOnlyAll = parseFeishuMessageEvent(
+      {
+        sender: { sender_type: 'app', sender_id: { open_id: 'ou_other_bot' } },
+        message: {
+          message_id: 'om_bot_all_token',
+          chat_id: 'oc_group_1',
+          chat_type: 'group',
+          message_type: 'text',
+          content: JSON.stringify({ text: '@_all broadcast' })
+        }
+      },
+      'ou_bot_123',
+      'DevBot'
+    )
+    assert.ok(contentOnlyAll)
+    assert.equal(contentOnlyAll.mentionedBot, false)
+    assert.equal(contentOnlyAll.mentionedAll, true)
+  })
+
+  it('ignores this bot\'s own messages', () => {
+    const parsed = parseFeishuMessageEvent(
+      {
+        sender: { sender_type: 'app', sender_id: { open_id: 'ou_bot_123' } },
+        message: {
+          message_id: 'om_self',
+          chat_id: 'oc_group_1',
+          chat_type: 'group',
+          message_type: 'text',
+          content: JSON.stringify({ text: 'my own reply' })
+        }
+      },
+      'ou_bot_123',
+      'DevBot'
+    )
+    assert.equal(parsed, null)
+  })
+
+  it('drops bot messages with a missing sender open_id', () => {
+    const parsed = parseFeishuMessageEvent(
+      {
+        sender: { sender_type: 'bot', sender_id: {} },
+        message: {
+          message_id: 'om_missing_id',
+          chat_id: 'oc_group_1',
+          chat_type: 'group',
+          message_type: 'text',
+          content: JSON.stringify({ text: 'no identity' })
+        }
+      },
+      'ou_bot_123',
+      'DevBot'
+    )
+    assert.equal(parsed, null)
+  })
+
+  it('drops anonymous, unknown, and system senders', () => {
+    for (const senderType of ['anonymous', 'unknown', 'system']) {
+      const parsed = parseFeishuMessageEvent(
+        {
+          sender: { sender_type: senderType, sender_id: { open_id: 'ou_someone' } },
+          message: {
+            message_id: `om_${senderType}`,
+            chat_id: 'oc_group_1',
+            chat_type: 'group',
+            message_type: 'text',
+            content: JSON.stringify({ text: 'nope' })
+          }
+        },
+        'ou_bot_123'
+      )
+      assert.equal(parsed, null, senderType)
+    }
+  })
+
+  it('still ignores bot/app p2p events', () => {
     const parsed = parseFeishuMessageEvent({
-      sender: { sender_type: 'app', sender_id: { open_id: 'ou_bot_123' } },
+      sender: { sender_type: 'app', sender_id: { open_id: 'ou_other_bot' } },
       message: {
         message_id: 'om_2',
         chat_id: 'oc_1',
@@ -782,7 +945,7 @@ describe('Feishu messageParser', () => {
         message_type: 'text',
         content: JSON.stringify({ text: 'echo' })
       }
-    })
+    }, 'ou_bot_123')
     assert.equal(parsed, null)
   })
 })
@@ -795,6 +958,106 @@ describe('MessageDeduper', () => {
     assert.equal(deduper.markIfNew('m1', 1200), true)
   })
 
+  it('answers the same incoming bot message_id only once', () => {
+    const deduper = new MessageDeduper()
+    assert.equal(deduper.markIfNew('bot-1::om_bot_dup'), true)
+    assert.equal(deduper.markIfNew('bot-1::om_bot_dup'), false)
+  })
+})
+
+describe('BotReplyLoopGuard', () => {
+  const inbound = {
+    messageId: 'om_peer_1',
+    chatId: 'oc_group_1',
+    chatType: 'group' as const,
+    senderOpenId: 'ou_peer_bot',
+    senderKind: 'bot' as const,
+    messageType: 'text',
+    rawText: 'build failed',
+    cleanText: 'build failed',
+    attachments: [],
+    isMergeForward: false,
+    mentions: [],
+    mentionedBot: false,
+    createTime: 1
+  }
+
+  it('answers the same bot message_id only once', () => {
+    const guard = new BotReplyLoopGuard()
+    assert.equal(guard.shouldIgnore('bot-1', inbound, 100), false)
+    guard.markAnswered('bot-1', inbound, 100)
+    assert.equal(guard.shouldIgnore('bot-1', inbound, 120), true)
+  })
+
+  it('ignores a pure acknowledgement of our previous reply', () => {
+    const guard = new BotReplyLoopGuard()
+    guard.markAnswered('bot-1', inbound, 100)
+    guard.recordOutbound('bot-1', 'oc_group_1', 'ou_peer_bot', 'om_our_reply', 110)
+    assert.equal(
+      guard.shouldIgnore(
+        'bot-1',
+        {
+          ...inbound,
+          messageId: 'om_peer_ack',
+          parentMessageId: 'om_our_reply',
+          cleanText: '收到'
+        },
+        130
+      ),
+      true
+    )
+    assert.equal(
+      guard.shouldIgnore(
+        'bot-1',
+        {
+          ...inbound,
+          messageId: 'om_peer_thanks',
+          cleanText: 'thanks'
+        },
+        140
+      ),
+      true
+    )
+  })
+
+  it('answers a later content message in the same thread', () => {
+    const guard = new BotReplyLoopGuard()
+    guard.markAnswered('bot-1', inbound, 100)
+    guard.recordOutbound('bot-1', 'oc_group_1', 'ou_peer_bot', 'om_our_reply', 110)
+    assert.equal(
+      guard.shouldIgnore(
+        'bot-1',
+        {
+          ...inbound,
+          messageId: 'om_peer_follow',
+          parentMessageId: 'om_our_reply',
+          rootMessageId: 'om_peer_1',
+          threadId: 'om_peer_1',
+          chatType: 'topic',
+          mentionedBot: true,
+          cleanText: 'please continue'
+        },
+        140
+      ),
+      false
+    )
+  })
+
+  it('does not apply the bot loop guard to human senders', () => {
+    const guard = new BotReplyLoopGuard()
+    guard.markAnswered('bot-1', inbound, 100)
+    assert.equal(
+      guard.shouldIgnore(
+        'bot-1',
+        { ...inbound, senderKind: 'user', senderOpenId: 'ou_alice', messageId: 'om_human' },
+        150
+      ),
+      false
+    )
+  })
+})
+
+describe('MessageDeduper eviction', () => {
   it('evicts oldest entries beyond maxEntries', () => {
     const deduper = new MessageDeduper(60_000, 2)
     assert.equal(deduper.markIfNew('a', 1), true)
@@ -835,6 +1098,66 @@ describe('RuleEngine', () => {
     assert.equal(res.reason, 'sender_denied')
   })
 
+  it('answers bot messages only when they @ this bot or @all', () => {
+    const bot = makeBot({
+      triggers: {
+        ...DEFAULT_TRIGGER_RULES,
+        whitelistOnly: true,
+        allowUsers: ['ou_alice'],
+        allowChats: ['oc_group_1'],
+        groupRequireMention: true
+      }
+    })
+    const botMsg = {
+      ...baseMsg,
+      senderOpenId: 'ou_other_bot',
+      senderKind: 'bot' as const,
+      mentionedBot: false,
+      mentionedAll: false
+    }
+    assert.equal(evaluateTriggerRules(bot, botMsg).allowed, false)
+    assert.equal(evaluateTriggerRules(bot, botMsg).reason, 'bot_mention_or_all_required')
+    assert.equal(evaluateTriggerRules(bot, { ...botMsg, mentionedBot: true }).allowed, true)
+    assert.equal(evaluateTriggerRules(bot, { ...botMsg, mentionedAll: true }).allowed, true)
+    assert.equal(
+      evaluateTriggerRules(bot, { ...botMsg, mentionedBot: true, chatId: 'oc_other_group' }).allowed,
+      false
+    )
+    assert.equal(evaluateTriggerRules(bot, { ...baseMsg, mentionedBot: false }).allowed, false)
+    assert.equal(
+      evaluateTriggerRules(bot, {
+        ...botMsg,
+        chatType: 'topic',
+        mentionedBot: false,
+        mentionedAll: false
+      }).allowed,
+      false
+    )
+    assert.equal(
+      evaluateTriggerRules(bot, {
+        ...botMsg,
+        chatType: 'topic',
+        mentionedBot: true
+      }).allowed,
+      true
+    )
+  })
+
+  it('keeps human @all from bypassing groupRequireMention', () => {
+    const bot = makeBot({
+      triggers: {
+        ...DEFAULT_TRIGGER_RULES,
+        whitelistOnly: true,
+        allowUsers: ['ou_alice'],
+        groupRequireMention: true
+      }
+    })
+    assert.equal(
+      evaluateTriggerRules(bot, { ...baseMsg, mentionedBot: false, mentionedAll: true }).allowed,
+      false
+    )
+  })
+
   it('allows whitelisted users in group when mentioned, blocks when not mentioned', () => {
     const bot = makeBot({
       triggers: {
@@ -861,6 +1184,108 @@ describe('RuleEngine', () => {
     })
     assert.equal(isBotAdmin(bot, 'ou_admin'), true)
     assert.equal(isBotAdmin(bot, 'ou_guest'), false)
+  })
+})
+
+describe('Bot mention trigger pipeline', () => {
+  async function receiveBot(params: {
+    text: string
+    mentions?: Array<{ key: string; id?: { open_id?: string }; name?: string }>
+    senderType?: 'app' | 'bot' | 'user'
+    senderOpenId?: string
+  }) {
+    const bot = makeBot({
+      autoFetchThreadContext: false,
+      triggers: {
+        ...DEFAULT_TRIGGER_RULES,
+        allowUsers: ['ou_member'],
+        allowChats: ['oc_team'],
+        groupRequireMention: true
+      }
+    })
+    const parsed = parseFeishuMessageEvent(
+      {
+        sender: {
+          sender_type: params.senderType ?? 'app',
+          sender_id: { open_id: params.senderOpenId ?? 'ou_other_bot' }
+        },
+        message: {
+          message_id: 'om_bot_in',
+          chat_id: 'oc_team',
+          chat_type: 'group',
+          message_type: 'text',
+          content: JSON.stringify({ text: params.text }),
+          mentions: params.mentions ?? []
+        }
+      },
+      bot.botOpenId,
+      bot.name
+    )
+    assert.ok(parsed)
+    const dispatched: string[] = []
+    const replies: string[] = []
+    const pipeline = new MessagePipeline({
+      orca: { panels: { post: () => undefined } },
+      botStore: { recordMessageReceived: async () => undefined },
+      sessions: new SessionStore(),
+      logs: { info: () => undefined }
+    } as unknown as ConstructorParameters<typeof MessagePipeline>[0])
+    Object.assign(pipeline, {
+      dispatchPrompt: async (payload: { prompt: string }) => {
+        dispatched.push(payload.prompt)
+      }
+    })
+    const client = {
+      im: {
+        v1: {
+          message: {
+            reply: async (reply: { data: { content: string } }) => {
+              replies.push(reply.data.content)
+              return { data: { message_id: 'om_reply' } }
+            }
+          }
+        }
+      }
+    } as unknown as Parameters<MessagePipeline['handleIncomingMessage']>[1]
+    await pipeline.handleIncomingMessage(bot, client, parsed)
+    return { dispatched, replies, parsed }
+  }
+
+  it('ignores a bot message with no @ and no @all', async () => {
+    const { dispatched, replies, parsed } = await receiveBot({
+      text: 'status update with no mention'
+    })
+    assert.equal(parsed.mentionedBot, false)
+    assert.equal(parsed.mentionedAll, false)
+    assert.deepEqual(dispatched, [])
+    assert.deepEqual(replies, [])
+  })
+
+  it('replies when another bot @ this bot or @all', async () => {
+    const mentioned = await receiveBot({
+      text: '@_user_1 please continue',
+      mentions: [{ key: '@_user_1', id: { open_id: 'ou_bot_123' }, name: 'DevBot' }]
+    })
+    assert.equal(mentioned.parsed.mentionedBot, true)
+    assert.equal(mentioned.dispatched.length, 1)
+
+    const atAll = await receiveBot({
+      text: '@_all please continue',
+      mentions: [{ key: '@_all', name: 'all' }]
+    })
+    assert.equal(atAll.parsed.mentionedAll, true)
+    assert.equal(atAll.dispatched.length, 1)
+  })
+
+  it('still ignores a human group message that only @alls', async () => {
+    const { dispatched, replies } = await receiveBot({
+      senderType: 'user',
+      senderOpenId: 'ou_member',
+      text: '@_all hello',
+      mentions: [{ key: '@_all', name: 'all' }]
+    })
+    assert.deepEqual(dispatched, [])
+    assert.deepEqual(replies, [])
   })
 })
 
@@ -3217,13 +3642,14 @@ describe('Unified allowed-sender list and trusted scopes', () => {
       evaluateTrustedNotificationCore(config, userEvent, ownBotOpenId, allowed).kind,
       'not-applicable'
     )
-    // The normal user parser still refuses app/bot senders, even if their id is
-    // in the allowed list or in adminUsers; they can never become an admin task.
-    assert.equal(parseFeishuMessageEvent(event(), ownBotOpenId, 'BridgeBot'), null)
-    assert.equal(
-      parseFeishuMessageEvent(event({ senderType: 'bot' }), ownBotOpenId, 'BridgeBot'),
-      null
-    )
+    // App/bot senders can now enter the normal receive path, but they never
+    // become human admins even if their id is listed in adminUsers.
+    const parsedApp = parseFeishuMessageEvent(event(), ownBotOpenId, 'BridgeBot')
+    const parsedBot = parseFeishuMessageEvent(event({ senderType: 'bot' }), ownBotOpenId, 'BridgeBot')
+    assert.ok(parsedApp)
+    assert.ok(parsedBot)
+    assert.equal(parsedApp.senderKind, 'bot')
+    assert.equal(parsedBot.senderKind, 'bot')
     const bot = makeBot({
       triggers: {
         ...DEFAULT_TRIGGER_RULES,
@@ -3232,6 +3658,7 @@ describe('Unified allowed-sender list and trusted scopes', () => {
       }
     })
     assert.equal(isBotAdmin(bot, 'ou_source_bot'), true)
+    assert.equal(isBotAdmin(bot, 'ou_source_bot', 'bot'), false)
     assert.equal(
       evaluateTrustedNotificationCore(config, event(), ownBotOpenId, allowed).kind,
       'accepted'

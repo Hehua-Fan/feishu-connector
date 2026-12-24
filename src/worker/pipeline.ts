@@ -160,6 +160,15 @@ function jsonClean<T>(value: T): T {
  * Builds the final prompt handed to the agent. Fetched history and quoted
  * messages are prepended as reference material; the user's own text stays last.
  */
+const BOT_SENDER_INSTRUCTION =
+  '[FEISHU_BRIDGE]\n' +
+  'This turn is a message from another Feishu bot or app, not a human reporter.\n' +
+  'Reply to the bot message. Do not treat the sender as 报障人.\n' +
+  'Open a GitHub issue only if this bot message itself describes a product fault or product change under the existing intake rules.\n' +
+  'For ordinary bot chatter or status posts, still reply with a useful answer. Do not answer only 「这不是要接的产品问题，我不开单。」\n' +
+  'Do not @all in the reply.\n' +
+  '[/FEISHU_BRIDGE]'
+
 export function composeAgentPrompt(params: {
   prompt: string
   recentChatContext?: string
@@ -564,6 +573,11 @@ export class MessagePipeline {
       return
     }
 
+    if (incoming.senderKind === 'bot' && this.botManager?.botLoopGuard.shouldIgnore(bot.id, incoming)) {
+      this.logs.info('rules', `Ignored bot message (${incoming.messageId}) by loop guard`, bot.id)
+      return
+    }
+
     let ruleResult = evaluateTriggerRules(bot, incoming)
     if (this.plugins) {
       const isExplicitDeny =
@@ -609,6 +623,10 @@ export class MessagePipeline {
     }
 
     if (signal.aborted) return
+    if (incoming.senderKind === 'bot') {
+      this.botManager?.botLoopGuard.markAnswered(bot.id, incoming)
+      this.botManager?.wrapOutboundRecording(bot.id, client)
+    }
     const stats = await this.botStore.recordMessageReceived(bot.id)
     try {
       this.orca.panels.post('bridge.botRuntime', {
@@ -668,7 +686,7 @@ export class MessagePipeline {
 
     // 1. Check slash commands immediately (/new, /stop) — works even while a task is running!
     const fastCmd = parseBuiltinCommand(directText)
-    if (fastCmd) {
+    if (fastCmd && msg.senderKind !== 'bot') {
       await this.handleBuiltinCommand(bot, client, msg, sessionKey, fastCmd)
       return
     }
@@ -737,7 +755,7 @@ export class MessagePipeline {
     // Voice messages support the same built-in commands.
     if (enriched.voiceTranscript) {
       const voiceCmd = parseBuiltinCommand(enriched.voiceTranscript)
-      if (voiceCmd) {
+      if (voiceCmd && msg.senderKind !== 'bot') {
         await this.handleBuiltinCommand(bot, client, msg, sessionKey, voiceCmd)
         return
       }
@@ -788,6 +806,9 @@ export class MessagePipeline {
       pluginExtraContexts.length > 0 && basePromptText
         ? `${pluginExtraContexts.join('\n\n')}\n\n${basePromptText}`
         : basePromptText
+    if (incoming.senderKind === 'bot' && promptText) {
+      promptText = `${BOT_SENDER_INSTRUCTION}\n\n${promptText}`
+    }
     const topicMentionOnly = !promptText && incoming.chatType === 'topic' && incoming.mentionedBot
     const contextMedia = createContextMediaReader(client, bot.id, this.logs, bot)
     const readImage = contextMedia.readImage
