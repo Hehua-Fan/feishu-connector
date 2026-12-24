@@ -135690,20 +135690,7 @@ var BotReplyLoopGuard = class {
     const exchange = this.exchanges.get(peerKey);
     if (!exchange) return false;
     if (exchange.inboundIds.has(msg.messageId)) return true;
-    const parent = msg.parentMessageId?.trim();
-    const root = msg.rootMessageId?.trim();
-    const thread = msg.threadId?.trim();
-    if (parent && (exchange.outboundIds.has(parent) || exchange.inboundIds.has(parent))) {
-      return true;
-    }
-    if (root && exchange.inboundIds.has(root)) return true;
-    if (thread && (exchange.inboundIds.has(thread) || exchange.outboundIds.has(thread))) {
-      return true;
-    }
-    if (this.looksLikeAck(msg.cleanText) && now - exchange.lastReplyAt < this.ttlMs) {
-      return true;
-    }
-    return false;
+    return this.looksLikeAck(msg) && now - exchange.lastReplyAt < this.ttlMs;
   }
   markAnswered(botId, msg, now = Date.now()) {
     if (msg.senderKind !== "bot" || !msg.senderOpenId) return;
@@ -135715,8 +135702,6 @@ var BotReplyLoopGuard = class {
       lastReplyAt: now
     };
     exchange.inboundIds.add(msg.messageId);
-    if (msg.threadId) exchange.inboundIds.add(msg.threadId);
-    if (msg.rootMessageId) exchange.inboundIds.add(msg.rootMessageId);
     exchange.lastReplyAt = now;
     this.exchanges.set(peerKey, exchange);
     this.evictIfNeeded();
@@ -135759,10 +135744,13 @@ var BotReplyLoopGuard = class {
     exchange.outboundIds.add(id);
     this.outboundToPeer.set(`${botId}::${id}`, latestKey);
   }
-  looksLikeAck(text) {
-    const trimmed = text.replace(/@_user_\d+/g, "").replace(/@\S+/g, "").trim();
-    if (!trimmed) return true;
-    if (trimmed.length > 24) return false;
+  looksLikeAck(msg) {
+    if (typeof msg !== "string") {
+      if (msg.attachments.length > 0 || msg.isMergeForward) return false;
+      return this.looksLikeAck(msg.cleanText);
+    }
+    const trimmed = msg.replace(/@_user_\d+/g, "").replace(/@\S+/g, "").trim();
+    if (!trimmed || trimmed.length > 24) return false;
     return ACK_RE.test(trimmed);
   }
   peerKey(botId, chatId, peerOpenId) {

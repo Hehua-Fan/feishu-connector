@@ -10,7 +10,8 @@ interface PeerExchange {
 }
 
 /**
- * Stops bot-to-bot ping-pong after one reply to a given inbound message.
+ * Stops bot-to-bot ping-pong caused by pure acknowledgements.
+ * Later bot messages with new content are answered, even in the same thread.
  * Human senders never enter this guard.
  */
 export class BotReplyLoopGuard {
@@ -33,21 +34,10 @@ export class BotReplyLoopGuard {
 
     if (exchange.inboundIds.has(msg.messageId)) return true
 
-    const parent = msg.parentMessageId?.trim()
-    const root = msg.rootMessageId?.trim()
-    const thread = msg.threadId?.trim()
-    if (parent && (exchange.outboundIds.has(parent) || exchange.inboundIds.has(parent))) {
-      return true
-    }
-    if (root && exchange.inboundIds.has(root)) return true
-    if (thread && (exchange.inboundIds.has(thread) || exchange.outboundIds.has(thread))) {
-      return true
-    }
-
-    if (this.looksLikeAck(msg.cleanText) && now - exchange.lastReplyAt < this.ttlMs) {
-      return true
-    }
-    return false
+    // Pure acknowledgements of our previous reply do not start another round,
+    // including when they reply to our outbound message. New content is answered
+    // even if it shares a thread, root, or parent with an earlier message.
+    return this.looksLikeAck(msg) && now - exchange.lastReplyAt < this.ttlMs
   }
 
   markAnswered(botId: string, msg: ParsedFeishuMessage, now = Date.now()): void {
@@ -60,8 +50,6 @@ export class BotReplyLoopGuard {
       lastReplyAt: now
     }
     exchange.inboundIds.add(msg.messageId)
-    if (msg.threadId) exchange.inboundIds.add(msg.threadId)
-    if (msg.rootMessageId) exchange.inboundIds.add(msg.rootMessageId)
     exchange.lastReplyAt = now
     this.exchanges.set(peerKey, exchange)
     this.evictIfNeeded()
@@ -108,10 +96,13 @@ export class BotReplyLoopGuard {
     this.outboundToPeer.set(`${botId}::${id}`, latestKey)
   }
 
-  looksLikeAck(text: string): boolean {
-    const trimmed = text.replace(/@_user_\d+/g, '').replace(/@\S+/g, '').trim()
-    if (!trimmed) return true
-    if (trimmed.length > 24) return false
+  looksLikeAck(msg: Pick<ParsedFeishuMessage, 'cleanText' | 'attachments' | 'isMergeForward'> | string): boolean {
+    if (typeof msg !== 'string') {
+      if (msg.attachments.length > 0 || msg.isMergeForward) return false
+      return this.looksLikeAck(msg.cleanText)
+    }
+    const trimmed = msg.replace(/@_user_\d+/g, '').replace(/@\S+/g, '').trim()
+    if (!trimmed || trimmed.length > 24) return false
     return ACK_RE.test(trimmed)
   }
 

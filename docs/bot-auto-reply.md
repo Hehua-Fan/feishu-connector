@@ -60,7 +60,7 @@ Owner decision (2026-12-24): 所有 bot 消息都回。允许群里的其他机�
 
 - `messageParser.ts`：接收路径接受 `sender_type` 为 `user` / `app` / `bot`。user 路径判定保持原样。bot/app 必须带稳定 `open_id`；等于本机器人 `botOpenId` 则丢弃；本机器人身份未知时对 bot 消息 fail closed。bot 私聊不接入，只处理 `group` / `topic` / `topic_group`。解析结果增加 `senderKind: 'user' | 'bot'`。
 - `ruleEngine.ts`：人类规则不变。bot 发送者仍走 deny 名单；`whitelistOnly` 时只因允许群放行，不把 bot open_id 当成用户白名单或管理员。允许群内的 bot 消息跳过 `groupRequireMention`。
-- `botLoopGuard.ts`（新）：记录已回复的 bot 来信与本机器人发出的消息 ID。同一来信不二回；来信若是对我方 outbound 的回复/确认，或同一对机器人在同一话题里继续互回，则停止。
+- `botLoopGuard.ts`：记录已回复的 bot 来信与本机器人发出的消息 ID。同一 `message_id` 不二回。对方若只是对我方上一条回复做纯确认（如「收到」「好的」「thanks」），包括该确认回复了我方 outbound，则不再开新一轮。后来的 bot 消息只要带有新内容，即使仍在同一话题、同一 root 或回复了先前消息，也要再回一次。不把新内容当成确认。
 - `botManager.ts`：解析后继续走现有 `message_id` 去重；包装 client 的 reply/create，记录 outbound ID 供 loop guard 使用。
 - `pipeline.ts`：bot 来信注入宿主说明，标明发送者是其他机器人、不是报障人；普通闲聊仍要回复；禁止 `@all`。bot 发送者不执行 `/new` `/stop` 等会话控制。已在话题内则 `reply_in_thread`；否则回复到该消息。
 - `trustedSourceNotification.ts`：继续只做诊断。诊断完成后改为 `pass`，把 bot 消息交回普通接收路径，避免插件启用时吞掉回复。插件本身仍不启动 Agent、不写 GitHub。
@@ -72,7 +72,7 @@ Owner decision (2026-12-24): 所有 bot 消息都回。允许群里的其他机�
 
 1. 方案落盘（本文件）。验收：八个计划章节齐全，界面章节按任务省略。
 2. 接收路径与规则。验收：user 解析与规则测试保持原结果；`app`/`bot` 可解析；缺 open_id、自身、anonymous/unknown 丢弃。
-3. 触发、回复位置、loop guard、prompt 说明。验收：允许群内未 @ 的 bot 消息可进入处理；人类未 @ 仍拒绝；重复 `message_id` 忽略；对己方回复的确认不再开新一轮。
+3. 触发、回复位置、loop guard、prompt 说明。验收：允许群内未 @ 的 bot 消息可进入处理；人类未 @ 仍拒绝；重复 `message_id` 忽略；纯确认不再开新一轮；同一话题里后来的有内容消息仍回复。
 4. 权限文档与扫码 scope 列表。验收：README / qrOnboarding 出现 `im:message.group_msg.include_bot:read`，并写明尚未核实租户授权。
 5. 本地 `typecheck` / `test` / `build` / `validate`。验收：全部通过。
 6. 开 Draft PR。验收：PR 正文以指定首行开始；不合并、不安装到线上连接器。
@@ -102,6 +102,8 @@ npm run validate
 - 本机器人自己的消息被忽略
 - 缺少 sender open_id 被丢弃
 - 重复 `message_id` 被忽略
+- 纯确认（收到 / 好的 / thanks）被忽略，包括回复我方 outbound 的确认
+- 同一话题里后来带有新内容的 bot 消息仍被回复
 - anonymous / unknown / system 被丢弃
 - 允许群内未 @ 的 bot 消息通过规则；人类未 @ 仍不通过
 
@@ -116,7 +118,7 @@ npm run validate
 已执行：
 
 - `npm run typecheck`：通过
-- `npm run test`：192 通过，0 失败
+- `npm run test`：195 通过，0 失败
 - `npm run build`：通过
 - `npm run validate`：通过
 

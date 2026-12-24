@@ -922,12 +922,17 @@ describe('BotReplyLoopGuard', () => {
     createTime: 1
   }
 
-  it('stops after one reply when the peer acknowledges or continues the exchange', () => {
+  it('answers the same bot message_id only once', () => {
     const guard = new BotReplyLoopGuard()
     assert.equal(guard.shouldIgnore('bot-1', inbound, 100), false)
     guard.markAnswered('bot-1', inbound, 100)
-    guard.recordOutbound('bot-1', 'oc_group_1', 'ou_peer_bot', 'om_our_reply', 110)
     assert.equal(guard.shouldIgnore('bot-1', inbound, 120), true)
+  })
+
+  it('ignores a pure acknowledgement of our previous reply', () => {
+    const guard = new BotReplyLoopGuard()
+    guard.markAnswered('bot-1', inbound, 100)
+    guard.recordOutbound('bot-1', 'oc_group_1', 'ou_peer_bot', 'om_our_reply', 110)
     assert.equal(
       guard.shouldIgnore(
         'bot-1',
@@ -946,15 +951,40 @@ describe('BotReplyLoopGuard', () => {
         'bot-1',
         {
           ...inbound,
+          messageId: 'om_peer_thanks',
+          cleanText: 'thanks'
+        },
+        140
+      ),
+      true
+    )
+  })
+
+  it('answers a later content message in the same thread', () => {
+    const guard = new BotReplyLoopGuard()
+    guard.markAnswered('bot-1', inbound, 100)
+    guard.recordOutbound('bot-1', 'oc_group_1', 'ou_peer_bot', 'om_our_reply', 110)
+    assert.equal(
+      guard.shouldIgnore(
+        'bot-1',
+        {
+          ...inbound,
           messageId: 'om_peer_follow',
+          parentMessageId: 'om_our_reply',
+          rootMessageId: 'om_peer_1',
           threadId: 'om_peer_1',
           chatType: 'topic',
           cleanText: 'please continue'
         },
         140
       ),
-      true
+      false
     )
+  })
+
+  it('does not apply the bot loop guard to human senders', () => {
+    const guard = new BotReplyLoopGuard()
+    guard.markAnswered('bot-1', inbound, 100)
     assert.equal(
       guard.shouldIgnore(
         'bot-1',
