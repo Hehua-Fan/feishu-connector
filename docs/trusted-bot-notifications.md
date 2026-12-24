@@ -4,7 +4,7 @@
 
 ## 1. 现有过滤与本次改动位置
 
-- 接收入口在 `src/worker/feishu/messageParser.ts` 的 `parseFeishuMessageEvent`：人类发送者仍只接受 `sender_type === 'user'`。`sender_type` 为 `app` 或 `bot` 的群消息现在可以进入普通回复路径，但必须带稳定 `open_id`，且不能是本机器人自己。`anonymous` / `unknown` / `system` 仍丢弃。
+- 接收入口在 `src/worker/feishu/messageParser.ts` 的 `parseFeishuMessageEvent`：人类发送者仍只接受 `sender_type === 'user'`。`sender_type` 为 `app` 或 `bot` 的群消息现在可以进入普通回复路径，但必须带稳定 `open_id`，且不能是本机器人自己。回复还要求该消息 @ 本机器人或 `@all`；两者都没有则忽略。`anonymous` / `unknown` / `system` 仍丢弃。
 - 宿主在 `src/worker/feishu/botManager.ts` 收到 `im.message.receive_v1` 后，先调用通用插件 Hook `beforeMessageParse`；官方 `trusted-source-notification` 插件在该 Hook 中复用 `src/worker/feishu/trustedNotification.ts` 的安全校验。
 - 该插件只写诊断，随后返回 `pass`，不作为回复通道。用户消息仍走原解析器与 `evaluateTriggerRules`；白名单、管理员、私聊与 @ 规则完全不变。插件自己的发送者与群配置不会写入 `allowUsers` / `allowChats` / `adminUsers`。
 - 其他机器人自动回复的方案见 [docs/bot-auto-reply.md](./bot-auto-reply.md)。
@@ -146,7 +146,7 @@ arrival=yes ... reason=accepted gate=duplicate_message
 
 ### 仍需真群 / 真租户验证（未实测）
 
-1. **租户授权未核实**：扫码开通列表现已包含 `im:message.group_msg.include_bot:read`，用于接收群内用户与其他机器人的全部消息。当前线上应用是否已授予该权限，本环境无法核实。若未授予，其他机器人的群消息不会到达；仅有 `im:message.group_at_msg:readonly` 时仍然只能收到用户 @。`im:message.group_at_msg.include_bot:readonly` 只覆盖其他机器人 @ 本机器人的消息，不足以满足“所有 bot 消息都回”。上述 scope 是否已开通、事件是否真的会推送，**均未实测**。
+1. **租户授权未核实**：扫码开通列表现已包含 `im:message.group_msg.include_bot:read`，用于接收群内用户与其他机器人的全部消息。当前线上应用是否已授予该权限，本环境无法核实。若未授予，其他机器人的群消息不会到达；仅有 `im:message.group_at_msg:readonly` 时仍然只能收到用户 @。`im:message.group_at_msg.include_bot:readonly` 只覆盖其他机器人 @ 本机器人的消息，不足以收到其他机器人的 `@all`。连接器只在其他机器人 @ 本机器人或 `@all` 时回复。上述 scope 是否已开通、事件是否真的会推送，**均未实测**。
 2. **真实 `sender_type` token 未实测**：公开文档在 receive 事件写 `user`/`bot`，在消息列表写 `user`/`app`/`anonymous`/`unknown`。本实现只按精确白名单接受 `app` 与 `bot`，并新增 `senderTypeToken` 记录真实值；下一次真实事件即可确认当前租户给的是哪一个，不需要再猜。`app`/`bot` 是否一定带 `sender_id.open_id` 仍未知；缺失时 `sender_identity_missing` fail closed，不会误触发。
 3. **长连接无逐事件签名**：来源真实性依赖 SDK 用应用凭据建立的已认证长连接与 Feishu 填充的 sender 字段；未做 webhook 那类逐事件签名校验。
 4. **未做真实群消息、真实卡片、真实凭据测试**；PR 提取只支持 `https://github.com/<owner>/<repo>/pull/<n>`（含 `.diff`/`.patch` 子资源），不含 GitLab/企业域名。

@@ -136293,6 +136293,13 @@ ${card.body}` : prefix,
   return { text: "", attachments: [], isMergeForward: false };
 }
 __name(parseContentPayload, "parseContentPayload");
+function isAtAllMention(mention) {
+  const key = mention.key?.trim().toLowerCase() ?? "";
+  if (key === "@_all" || key === "@all") return true;
+  const name = mention.name?.trim().toLowerCase() ?? "";
+  return !mention.openId && (name === "\u6240\u6709\u4EBA" || name === "all" || name === "everyone");
+}
+__name(isAtAllMention, "isAtAllMention");
 function stripMentionPlaceholders(text, mentions) {
   let out = text;
   for (const m of mentions) {
@@ -136331,6 +136338,7 @@ function parseFeishuMessageEvent(event2, botOpenId, _botName) {
     name: m.name
   }));
   const mentionedBot = Boolean(botOpenId) && mentions.some((m) => m.openId === botOpenId);
+  const mentionedAll = mentions.some((m) => isAtAllMention(m)) || /@_all\b/.test(rawText);
   const cleanText = stripMentionPlaceholders(rawText, mentions);
   const rootMessageId = msg.root_id?.trim();
   const rawThreadId = msg.thread_id?.trim() || (msg.chat_type === "topic" || msg.chat_type === "topic_group" ? rootMessageId || msg.message_id : "");
@@ -136355,6 +136363,7 @@ function parseFeishuMessageEvent(event2, botOpenId, _botName) {
     isMergeForward,
     mentions,
     mentionedBot,
+    mentionedAll,
     createTime,
     ...createTimeMs !== void 0 ? { createTimeMs } : {},
     ...eventTimeMs !== void 0 ? { eventTimeMs } : {}
@@ -139927,10 +139936,12 @@ function evaluateTriggerRules(bot, msg) {
     if (!triggers.replyAllP2P) {
       return { allowed: false, reason: "p2p_disabled" };
     }
-  } else if (!isBotSender) {
-    if (triggers.groupRequireMention && !msg.mentionedBot) {
-      return { allowed: false, reason: "group_mention_required" };
+  } else if (isBotSender) {
+    if (!msg.mentionedBot && !msg.mentionedAll) {
+      return { allowed: false, reason: "bot_mention_or_all_required" };
     }
+  } else if (triggers.groupRequireMention && !msg.mentionedBot) {
+    return { allowed: false, reason: "group_mention_required" };
   }
   return { allowed: true };
 }

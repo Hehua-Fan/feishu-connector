@@ -37,6 +37,8 @@ export interface ParsedFeishuMessage {
   isMergeForward: boolean
   mentions: FeishuMention[]
   mentionedBot: boolean
+  /** True when the event structurally @alls the chat. Missing means false. */
+  mentionedAll?: boolean
   createTime: number
   /** Normalized message creation timestamp in milliseconds, if provided by Feishu. */
   createTimeMs?: number
@@ -274,6 +276,13 @@ export function extractTextFromContent(messageType: string, contentJson: string)
   return parseContentPayload(messageType, contentJson).text
 }
 
+export function isAtAllMention(mention: { key?: string; openId?: string; name?: string }): boolean {
+  const key = mention.key?.trim().toLowerCase() ?? ''
+  if (key === '@_all' || key === '@all') return true
+  const name = mention.name?.trim().toLowerCase() ?? ''
+  return !mention.openId && (name === '所有人' || name === 'all' || name === 'everyone')
+}
+
 export function stripMentionPlaceholders(text: string, mentions: FeishuMention[]): string {
   let out = text
   for (const m of mentions) {
@@ -330,6 +339,7 @@ export function parseFeishuMessageEvent(
 
   // Display names and mention placeholder positions are not stable identities.
   const mentionedBot = Boolean(botOpenId) && mentions.some((m) => m.openId === botOpenId)
+  const mentionedAll = mentions.some((m) => isAtAllMention(m)) || /@_all\b/.test(rawText)
 
   const cleanText = stripMentionPlaceholders(rawText, mentions)
   const rootMessageId = msg.root_id?.trim()
@@ -361,6 +371,7 @@ export function parseFeishuMessageEvent(
     isMergeForward,
     mentions,
     mentionedBot,
+    mentionedAll,
     createTime,
     ...(createTimeMs !== undefined ? { createTimeMs } : {}),
     ...(eventTimeMs !== undefined ? { eventTimeMs } : {})

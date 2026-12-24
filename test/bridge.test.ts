@@ -816,8 +816,68 @@ describe('Feishu messageParser', () => {
       assert.equal(parsed.senderKind, 'bot')
       assert.equal(parsed.senderOpenId, 'ou_other_bot')
       assert.equal(parsed.mentionedBot, false)
+      assert.equal(parsed.mentionedAll, true)
       assert.equal(parsed.chatType, 'group')
     }
+  })
+
+  it('parses a bot @ of this bot and a bot message with neither @ nor @all', () => {
+    const mentioned = parseFeishuMessageEvent(
+      {
+        sender: { sender_type: 'app', sender_id: { open_id: 'ou_other_bot' } },
+        message: {
+          message_id: 'om_bot_at',
+          chat_id: 'oc_group_1',
+          chat_type: 'group',
+          message_type: 'text',
+          content: JSON.stringify({ text: '@_user_1 please continue' }),
+          mentions: [{ key: '@_user_1', id: { open_id: 'ou_bot_123' }, name: 'DevBot' }]
+        }
+      },
+      'ou_bot_123',
+      'DevBot'
+    )
+    assert.ok(mentioned)
+    assert.equal(mentioned.senderKind, 'bot')
+    assert.equal(mentioned.mentionedBot, true)
+    assert.equal(mentioned.mentionedAll, false)
+
+    const neither = parseFeishuMessageEvent(
+      {
+        sender: { sender_type: 'bot', sender_id: { open_id: 'ou_other_bot' } },
+        message: {
+          message_id: 'om_bot_plain',
+          chat_id: 'oc_group_1',
+          chat_type: 'group',
+          message_type: 'text',
+          content: JSON.stringify({ text: 'status update with no mention' })
+        }
+      },
+      'ou_bot_123',
+      'DevBot'
+    )
+    assert.ok(neither)
+    assert.equal(neither.senderKind, 'bot')
+    assert.equal(neither.mentionedBot, false)
+    assert.equal(neither.mentionedAll, false)
+
+    const contentOnlyAll = parseFeishuMessageEvent(
+      {
+        sender: { sender_type: 'app', sender_id: { open_id: 'ou_other_bot' } },
+        message: {
+          message_id: 'om_bot_all_token',
+          chat_id: 'oc_group_1',
+          chat_type: 'group',
+          message_type: 'text',
+          content: JSON.stringify({ text: '@_all broadcast' })
+        }
+      },
+      'ou_bot_123',
+      'DevBot'
+    )
+    assert.ok(contentOnlyAll)
+    assert.equal(contentOnlyAll.mentionedBot, false)
+    assert.equal(contentOnlyAll.mentionedAll, true)
   })
 
   it('ignores this bot\'s own messages', () => {
@@ -974,6 +1034,7 @@ describe('BotReplyLoopGuard', () => {
           rootMessageId: 'om_peer_1',
           threadId: 'om_peer_1',
           chatType: 'topic',
+          mentionedBot: true,
           cleanText: 'please continue'
         },
         140
@@ -1037,7 +1098,7 @@ describe('RuleEngine', () => {
     assert.equal(res.reason, 'sender_denied')
   })
 
-  it('lets allowed-group bot messages skip mention, while human mention rules stay', () => {
+  it('answers bot messages only when they @ this bot or @all', () => {
     const bot = makeBot({
       triggers: {
         ...DEFAULT_TRIGGER_RULES,
@@ -1051,14 +1112,50 @@ describe('RuleEngine', () => {
       ...baseMsg,
       senderOpenId: 'ou_other_bot',
       senderKind: 'bot' as const,
-      mentionedBot: false
+      mentionedBot: false,
+      mentionedAll: false
     }
-    assert.equal(evaluateTriggerRules(bot, botMsg).allowed, true)
+    assert.equal(evaluateTriggerRules(bot, botMsg).allowed, false)
+    assert.equal(evaluateTriggerRules(bot, botMsg).reason, 'bot_mention_or_all_required')
+    assert.equal(evaluateTriggerRules(bot, { ...botMsg, mentionedBot: true }).allowed, true)
+    assert.equal(evaluateTriggerRules(bot, { ...botMsg, mentionedAll: true }).allowed, true)
     assert.equal(
-      evaluateTriggerRules(bot, { ...botMsg, chatId: 'oc_other_group' }).allowed,
+      evaluateTriggerRules(bot, { ...botMsg, mentionedBot: true, chatId: 'oc_other_group' }).allowed,
       false
     )
     assert.equal(evaluateTriggerRules(bot, { ...baseMsg, mentionedBot: false }).allowed, false)
+    assert.equal(
+      evaluateTriggerRules(bot, {
+        ...botMsg,
+        chatType: 'topic',
+        mentionedBot: false,
+        mentionedAll: false
+      }).allowed,
+      false
+    )
+    assert.equal(
+      evaluateTriggerRules(bot, {
+        ...botMsg,
+        chatType: 'topic',
+        mentionedBot: true
+      }).allowed,
+      true
+    )
+  })
+
+  it('keeps human @all from bypassing groupRequireMention', () => {
+    const bot = makeBot({
+      triggers: {
+        ...DEFAULT_TRIGGER_RULES,
+        whitelistOnly: true,
+        allowUsers: ['ou_alice'],
+        groupRequireMention: true
+      }
+    })
+    assert.equal(
+      evaluateTriggerRules(bot, { ...baseMsg, mentionedBot: false, mentionedAll: true }).allowed,
+      false
+    )
   })
 
   it('allows whitelisted users in group when mentioned, blocks when not mentioned', () => {
@@ -1087,6 +1184,108 @@ describe('RuleEngine', () => {
     })
     assert.equal(isBotAdmin(bot, 'ou_admin'), true)
     assert.equal(isBotAdmin(bot, 'ou_guest'), false)
+  })
+})
+
+describe('Bot mention trigger pipeline', () => {
+  async function receiveBot(params: {
+    text: string
+    mentions?: Array<{ key: string; id?: { open_id?: string }; name?: string }>
+    senderType?: 'app' | 'bot' | 'user'
+    senderOpenId?: string
+  }) {
+    const bot = makeBot({
+      autoFetchThreadContext: false,
+      triggers: {
+        ...DEFAULT_TRIGGER_RULES,
+        allowUsers: ['ou_member'],
+        allowChats: ['oc_team'],
+        groupRequireMention: true
+      }
+    })
+    const parsed = parseFeishuMessageEvent(
+      {
+        sender: {
+          sender_type: params.senderType ?? 'app',
+          sender_id: { open_id: params.senderOpenId ?? 'ou_other_bot' }
+        },
+        message: {
+          message_id: 'om_bot_in',
+          chat_id: 'oc_team',
+          chat_type: 'group',
+          message_type: 'text',
+          content: JSON.stringify({ text: params.text }),
+          mentions: params.mentions ?? []
+        }
+      },
+      bot.botOpenId,
+      bot.name
+    )
+    assert.ok(parsed)
+    const dispatched: string[] = []
+    const replies: string[] = []
+    const pipeline = new MessagePipeline({
+      orca: { panels: { post: () => undefined } },
+      botStore: { recordMessageReceived: async () => undefined },
+      sessions: new SessionStore(),
+      logs: { info: () => undefined }
+    } as unknown as ConstructorParameters<typeof MessagePipeline>[0])
+    Object.assign(pipeline, {
+      dispatchPrompt: async (payload: { prompt: string }) => {
+        dispatched.push(payload.prompt)
+      }
+    })
+    const client = {
+      im: {
+        v1: {
+          message: {
+            reply: async (reply: { data: { content: string } }) => {
+              replies.push(reply.data.content)
+              return { data: { message_id: 'om_reply' } }
+            }
+          }
+        }
+      }
+    } as unknown as Parameters<MessagePipeline['handleIncomingMessage']>[1]
+    await pipeline.handleIncomingMessage(bot, client, parsed)
+    return { dispatched, replies, parsed }
+  }
+
+  it('ignores a bot message with no @ and no @all', async () => {
+    const { dispatched, replies, parsed } = await receiveBot({
+      text: 'status update with no mention'
+    })
+    assert.equal(parsed.mentionedBot, false)
+    assert.equal(parsed.mentionedAll, false)
+    assert.deepEqual(dispatched, [])
+    assert.deepEqual(replies, [])
+  })
+
+  it('replies when another bot @ this bot or @all', async () => {
+    const mentioned = await receiveBot({
+      text: '@_user_1 please continue',
+      mentions: [{ key: '@_user_1', id: { open_id: 'ou_bot_123' }, name: 'DevBot' }]
+    })
+    assert.equal(mentioned.parsed.mentionedBot, true)
+    assert.equal(mentioned.dispatched.length, 1)
+
+    const atAll = await receiveBot({
+      text: '@_all please continue',
+      mentions: [{ key: '@_all', name: 'all' }]
+    })
+    assert.equal(atAll.parsed.mentionedAll, true)
+    assert.equal(atAll.dispatched.length, 1)
+  })
+
+  it('still ignores a human group message that only @alls', async () => {
+    const { dispatched, replies } = await receiveBot({
+      senderType: 'user',
+      senderOpenId: 'ou_member',
+      text: '@_all hello',
+      mentions: [{ key: '@_all', name: 'all' }]
+    })
+    assert.deepEqual(dispatched, [])
+    assert.deepEqual(replies, [])
   })
 })
 

@@ -14,7 +14,7 @@ export type BuiltinCommand =
 
 export function evaluateTriggerRules(
   bot: BotConfig,
-  msg: Pick<ParsedFeishuMessage, 'senderOpenId' | 'chatId' | 'chatType' | 'mentionedBot' | 'senderKind'>
+  msg: Pick<ParsedFeishuMessage, 'senderOpenId' | 'chatId' | 'chatType' | 'mentionedBot' | 'mentionedAll' | 'senderKind'>
 ): RuleEvalResult {
   const { triggers } = bot
   const isBotSender = msg.senderKind === 'bot'
@@ -52,10 +52,13 @@ export function evaluateTriggerRules(
     if (!triggers.replyAllP2P) {
       return { allowed: false, reason: 'p2p_disabled' }
     }
-  } else if (!isBotSender) {
-    if (triggers.groupRequireMention && !msg.mentionedBot) {
-      return { allowed: false, reason: 'group_mention_required' }
+  } else if (isBotSender) {
+    // Owner rule: reply to another bot only when it @ this bot or @all.
+    if (!msg.mentionedBot && !msg.mentionedAll) {
+      return { allowed: false, reason: 'bot_mention_or_all_required' }
     }
+  } else if (triggers.groupRequireMention && !msg.mentionedBot) {
+    return { allowed: false, reason: 'group_mention_required' }
   }
 
   return { allowed: true }
